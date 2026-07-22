@@ -1,3 +1,6 @@
+> [!WARNING]
+> FileDitch ist zurzeit instabil und funktioniert nicht gut. Ich kann nichts daran ändern. Benutzt die offizielle Version (nicht die beta)!
+> 
 # FragezeichenArchiv ⚪🔴🟣
 ![image](https://github.com/redretep/FragezeichenArchiv/blob/main/assets/grafik.png?raw=true)
 Ein Web-Audioplayer, der automatisch die drei Fragezeichen Folgen von [FileDitch](https://github.com/fileditch/fileditch.github.io) oder [archive.org](https://archive.org) lädt und ohne Werbung, Registrierung oder Kosten abspielt. Die Metadaten der Folgen werden von [dreimetadaten](https://dreimetadaten.de) geladen.

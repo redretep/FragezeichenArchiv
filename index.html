@@ -295,6 +295,136 @@
   const playerB = document.getElementById('audioB');
   const playIcon = document.getElementById('playIcon');
 
+  // Rate-limited, viewport-aware cover loader (respects dreimetadaten.de: max 5 req/s, burst 20)
+  const COVER_PLACEHOLDER = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  const loadedCoverUrls = new Set();
+  const coverQueue = [];
+  let coverQueueTimer = null;
+  let coverBackoffUntil = 0;
+
+  const COVER_BURST_MAX = 8;
+  const COVER_REFILL_MS = 220;
+  let coverTokens = COVER_BURST_MAX;
+  let lastTokenRefill = Date.now();
+
+  function refillCoverTokens() {
+    const now = Date.now();
+    const elapsed = now - lastTokenRefill;
+    if (elapsed >= COVER_REFILL_MS) {
+      const added = Math.floor(elapsed / COVER_REFILL_MS);
+      coverTokens = Math.min(COVER_BURST_MAX, coverTokens + added);
+      lastTokenRefill += added * COVER_REFILL_MS;
+    }
+  }
+
+  function isDreimetadatenUrl(url) {
+    return typeof url === 'string' && /dreimetadaten\.de/i.test(url);
+  }
+
+  function applyCoverToImg(img, url, fallbackUrl = 'https://placehold.co/300') {
+    if (!img || !url) return;
+    if (loadedCoverUrls.has(url) || !isDreimetadatenUrl(url)) {
+      img.src = url;
+      return;
+    }
+
+    let attempts = Number(img.dataset.coverAttempts || 0);
+    img.onload = () => {
+      loadedCoverUrls.add(url);
+    };
+    img.onerror = () => {
+      attempts += 1;
+      img.dataset.coverAttempts = String(attempts);
+      if (attempts <= 2) {
+        coverBackoffUntil = Math.max(coverBackoffUntil, Date.now() + 1500 * attempts);
+        enqueueCoverLoad(img, url, fallbackUrl, true);
+      } else {
+        img.onerror = null;
+        img.src = fallbackUrl;
+      }
+    };
+    img.src = url;
+  }
+
+  function processCoverQueue() {
+    coverQueueTimer = null;
+    const now = Date.now();
+    if (now < coverBackoffUntil) {
+      coverQueueTimer = setTimeout(processCoverQueue, coverBackoffUntil - now);
+      return;
+    }
+
+    refillCoverTokens();
+
+    while (coverQueue.length > 0) {
+      const item = coverQueue[0];
+      if (!item.img.isConnected) {
+        coverQueue.shift();
+        continue;
+      }
+      if (loadedCoverUrls.has(item.url) || !isDreimetadatenUrl(item.url)) {
+        coverQueue.shift();
+        applyCoverToImg(item.img, item.url, item.fallbackUrl);
+        continue;
+      }
+      if (coverTokens <= 0) {
+        break;
+      }
+      coverTokens -= 1;
+      coverQueue.shift();
+      applyCoverToImg(item.img, item.url, item.fallbackUrl);
+    }
+
+    if (coverQueue.length > 0) {
+      const waitMs = Math.max(COVER_REFILL_MS - (Date.now() - lastTokenRefill), 50);
+      coverQueueTimer = setTimeout(processCoverQueue, waitMs);
+    }
+  }
+
+  function enqueueCoverLoad(img, url, fallbackUrl = 'https://placehold.co/300', front = false) {
+    if (!img || !url) return;
+    if (loadedCoverUrls.has(url) || !isDreimetadatenUrl(url)) {
+      applyCoverToImg(img, url, fallbackUrl);
+      return;
+    }
+    const job = { img, url, fallbackUrl };
+    if (front) coverQueue.unshift(job);
+    else coverQueue.push(job);
+    if (!coverQueueTimer) {
+      processCoverQueue();
+    }
+  }
+
+  const coverObserver = ('IntersectionObserver' in window)
+    ? new IntersectionObserver((entries) => {
+        entries.forEach(entry => {
+          if (!entry.isIntersecting) return;
+          const img = entry.target;
+          coverObserver.unobserve(img);
+          const url = img.dataset.coverSrc;
+          const fallback = img.dataset.coverFallback || 'https://placehold.co/300';
+          if (url) {
+            delete img.dataset.coverSrc;
+            enqueueCoverLoad(img, url, fallback);
+          }
+        });
+      }, { rootMargin: '150px 0px', threshold: 0.01 })
+    : null;
+
+  function observeCovers(container) {
+    if (!container) return;
+    container.querySelectorAll('img[data-cover-src]').forEach(img => {
+      const url = img.dataset.coverSrc;
+      const fallback = img.dataset.coverFallback || 'https://placehold.co/300';
+      if (loadedCoverUrls.has(url) || !isDreimetadatenUrl(url) || !coverObserver) {
+        delete img.dataset.coverSrc;
+        enqueueCoverLoad(img, url, fallback);
+      } else {
+        coverObserver.observe(img);
+      }
+    });
+  }
+
   async function init() {
     try {
       const res = await fetch('https://redretep.github.io/FragezeichenArchiv/metadata.json');
@@ -366,13 +496,14 @@
     if(filter === 'favs') items = collections.filter(c => favorites.includes(c.id));
     if(q) items = items.filter(c => c.title.toLowerCase().includes(q));
 
+    if (coverObserver) coverObserver.disconnect();
     grid.innerHTML = items.map((c, i) => {
       const globalIdx = collections.indexOf(c);
       const isFav = favorites.includes(c.id);
       return `
         <div class="card" onclick="handleCardClick(${globalIdx})">
           <div class="thumb">
-            <img src="${c.cover}" loading="lazy">
+            <img src="${COVER_PLACEHOLDER}" data-cover-src="${c.cover}" loading="lazy">
             <button class="heart-btn ${isFav?'active':''}" onclick="event.stopPropagation(); toggleFav('${c.id}')">
               <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
             </button>
@@ -383,6 +514,7 @@
         </div>
       `;
     }).join('');
+    observeCovers(grid);
   }
 
   function handleCardClick(ci) {
@@ -400,7 +532,7 @@
     
     box.innerHTML = `
       <div class="modal-header-hero" style="background: linear-gradient(180deg, ${c.meta ? '#333' : '#222'} 0%, #121212 100%)">
-        <img src="${c.cover}" class="modal-cover">
+        <img src="${COVER_PLACEHOLDER}" class="modal-cover" id="modalTrackCover">
         <div>
           <h2 style="font-size: clamp(24px, 5vw, 48px); font-weight: 800; margin-bottom: 12px; line-height: 1.1;">${c.title}</h2>
           <p style="font-weight: 600; color: #fff;">${c.author}</p>
@@ -421,6 +553,7 @@
       </div>
     `;
     
+    enqueueCoverLoad(document.getElementById('modalTrackCover'), c.cover, 'https://placehold.co/300', true);
     showOverlay();
   }
 
@@ -466,7 +599,7 @@
 
     box.innerHTML = `
       <div class="modal-header-hero" style="background: linear-gradient(180deg, #333 0%, #121212 100%)">
-        <img src="${c.cover}" class="modal-cover">
+        <img src="${COVER_PLACEHOLDER}" class="modal-cover" id="modalDetailCover">
         <div>
           <h2 style="font-size: clamp(24px, 5vw, 40px); font-weight: 800; margin-bottom: 8px;">${c.title}</h2>
           <p style="font-weight: 600; color: #fff;">${c.author}</p>
@@ -499,6 +632,7 @@
       </div>
     `;
 
+    enqueueCoverLoad(document.getElementById('modalDetailCover'), c.cover, 'https://placehold.co/300', true);
     showOverlay();
   }
 
@@ -587,7 +721,7 @@
     const t = c.tracks[currentTrackIdx];
     document.getElementById('npTitle').textContent = c.title;
     document.getElementById('npArtist').textContent = t.title;
-    document.getElementById('npCover').src = c.cover;
+    enqueueCoverLoad(document.getElementById('npCover'), c.cover, 'https://placehold.co/64', true);
     playIcon.innerHTML = '<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>';
     
     if ('mediaSession' in navigator) {
